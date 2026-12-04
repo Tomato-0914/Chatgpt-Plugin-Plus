@@ -395,7 +395,7 @@ export class GroupMemoryStore {
           FROM group_facts gf
           WHERE gf.group_id = ?
             AND gf.fact LIKE ? ESCAPE '\\'
-          ORDER BY gf.updated_at DESC
+          ORDER BY gf.created_at DESC
           LIMIT ?
         `).all(groupId, `%${escapeLikePattern(matchQueryParam)}%`, limit)
           : await this.db.prepare(`
