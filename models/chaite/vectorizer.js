@@ -29,6 +29,29 @@ async function resolveChannelForModel (model) {
   return channels[0]
 }
 
+// 不支持 dimensions 参数的模型（如 BAAI/bge-m3）：带上会直接 400，之后就不再传
+const noDimensionModels = new Set()
+
+/**
+ * 调 getEmbedding；带 dimensions 被拒（400）时去掉该参数重试一次。
+ * 向量表维度和模型实际维度不一致时，上层会按返回的维度重建向量表
+ */
+async function getEmbeddingWithFallback (client, input, model, dimensions) {
+  const useDimensions = Number.isFinite(dimensions) && dimensions > 0 && !noDimensionModels.has(model)
+  if (!useDimensions) {
+    return await client.getEmbedding(input, { model })
+  }
+  try {
+    return await client.getEmbedding(input, { model, dimensions })
+  } catch (err) {
+    if (err?.status !== 400) throw err
+    const result = await client.getEmbedding(input, { model })
+    noDimensionModels.add(model)
+    logger.warn(`[Memory] 嵌入模型 ${model} 不支持 dimensions=${dimensions}，已改为不传该参数`)
+    return result
+  }
+}
+
 export async function getClientForModel (model) {
   const channel = await resolveChannelForModel(model)
   const client = await getIClientByChannel(channel)
@@ -45,11 +68,7 @@ export function createChaiteVectorizer (model, dimensions) {
   return {
     async textToVector (text) {
       const { client } = await getClientForModel(model)
-      const options = { model }
-      if (Number.isFinite(dimensions) && dimensions > 0) {
-        options.dimensions = dimensions
-      }
-      const result = await client.getEmbedding(text, options)
+      const result = await getEmbeddingWithFallback(client, text, model, dimensions)
       return result.embeddings[0]
     },
     async batchTextToVector (texts) {
@@ -64,11 +83,7 @@ export function createChaiteVectorizer (model, dimensions) {
       for (let i = 0; i < channels.length; i++) {
         const { quantity } = channels[i]
         const slice = texts.slice(startIndex, startIndex + quantity)
-        const options = { model }
-        if (Number.isFinite(dimensions) && dimensions > 0) {
-          options.dimensions = dimensions
-        }
-        const embeddings = await clients[i].getEmbedding(slice, options)
+        const embeddings = await getEmbeddingWithFallback(clients[i], slice, model, dimensions)
         results.push(...embeddings.embeddings)
         startIndex += quantity
       }
